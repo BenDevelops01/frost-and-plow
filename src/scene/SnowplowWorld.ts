@@ -3,7 +3,6 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   DEFAULT_CUSTOM_CONFIG,
   INITIAL_UPGRADES,
-  VEHICLE_DEFS,
   applyHotWaterJet,
   applyPlowClear,
   applySaltSpread,
@@ -16,10 +15,12 @@ import {
   getUpgradeCost,
   getVehicleDef,
   getWeatherAtTime,
+  grantAccumulatedCoins,
   stepCombo,
   stepTruckKinematics,
 } from '../game/rules';
 import type {
+  CameraMode,
   ComboState,
   CustomDistrictConfig,
   DistrictLayout,
@@ -55,10 +56,14 @@ const _scale = new THREE.Vector3();
 const _euler = new THREE.Euler();
 const _color = new THREE.Color();
 const _camTarget = new THREE.Vector3();
-const _skyCalm = new THREE.Color(0xb8cde4);
-const _skyBlizzard = new THREE.Color(0x7c93ad);
-const _skyClear = new THREE.Color(0xcce0f5);
+const _skyCalm = new THREE.Color(0xaec8e6);
+const _skyBlizzard = new THREE.Color(0x768ea8);
+const _skyClear = new THREE.Color(0xc2dcf5);
 const _skyTarget = new THREE.Color();
+const _skyTopCalm = new THREE.Color(0x5b8bc4);
+const _skyTopBlizzard = new THREE.Color(0x4e647d);
+const _skyTopClear = new THREE.Color(0x4a8be0);
+const _skyTopTarget = new THREE.Color();
 
 interface ParticleSlot {
   active: boolean;
@@ -93,8 +98,11 @@ export class SnowplowWorld {
   private keyLight!: THREE.DirectionalLight;
   private hemiLight!: THREE.HemisphereLight;
   private sceneFog!: THREE.FogExp2;
+  private skyDomeMat!: THREE.ShaderMaterial;
+  private truckBeaconLight!: THREE.PointLight;
 
   private districtGroup: THREE.Group;
+  private animatedWindmills: THREE.Object3D[] = [];
   private truckRig: SnowplowRig;
   private snowInstancedMesh: THREE.InstancedMesh | null = null;
   private saltOverlayMesh: THREE.InstancedMesh | null = null;
@@ -114,7 +122,7 @@ export class SnowplowWorld {
   // Game state
   private phase: GamePhase = 'title';
   private districtIndex = 1;
-  private layoutNonce = 0;
+  private layoutNonce = Math.floor(Math.random() * 800000) + 1;
   private customConfig: CustomDistrictConfig = { ...DEFAULT_CUSTOM_CONFIG };
   private layout: DistrictLayout;
   private vehicleId: VehicleId = 'pickup';
@@ -122,6 +130,7 @@ export class SnowplowWorld {
   private truck: TruckState;
   private upgrades: UpgradeLevels = { ...INITIAL_UPGRADES };
   private coins = 0;
+  private coinBucket = { fraction: 0 };
   private score = 0;
   private clearedCounter = { value: 0 };
   private combo: ComboState = {
@@ -135,6 +144,7 @@ export class SnowplowWorld {
   private weatherTime = 0;
   private currentWeather: WeatherType = 'calm';
   private weatherLabel = 'Crisp Dawn';
+  private cameraMode: CameraMode = 'chase';
   private garageOpen = false;
   private garageTab: GarageTab = 'upgrades';
   private runSummary: RunSummary | null = null;
@@ -143,7 +153,9 @@ export class SnowplowWorld {
   private trauma = 0;
   private truckSquash = 0;
   private wasBoosting = false;
-  private camFocus = new THREE.Vector3(0, 1, 6);
+  private camFocus = new THREE.Vector3(0, 1.3, 6);
+  private camYaw = Math.PI;
+  private camLift = 0;
   private titleOrbitAngle = 0;
 
   // Input
@@ -207,8 +219,8 @@ export class SnowplowWorld {
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
 
-    this.camera = new THREE.PerspectiveCamera(33, width / height, 0.5, 240);
-    this.camera.position.set(22, 23, 26);
+    this.camera = new THREE.PerspectiveCamera(46, width / height, 0.5, 290);
+    this.camera.position.set(0, 18, 28);
     this.camera.lookAt(this.camFocus);
 
     this.textures = createProceduralTextures(this.renderer.capabilities.getMaxAnisotropy());
@@ -218,6 +230,9 @@ export class SnowplowWorld {
     this.scene.add(this.districtGroup);
 
     this.truckRig = createSnowplowVehicle(this.vehicleId, this.textures);
+    this.truckBeaconLight = new THREE.PointLight(0xffb347, 4.2, 16, 1.8);
+    this.truckBeaconLight.position.set(0, 2.8, 0);
+    this.truckRig.group.add(this.truckBeaconLight);
     this.scene.add(this.truckRig.group);
 
     // Zero-GC Pooled Particle System (360 instances)
@@ -234,8 +249,10 @@ export class SnowplowWorld {
 
     this.layout = generateDistrictLayout(1, this.customConfig, this.layoutNonce);
     this.truck = this.makeInitialTruck();
+    this.camYaw = this.layout.spawnAngle;
     this.buildDistrictScene();
     this.syncTruckTransform(0);
+    this.snapCameraBehindTruck();
 
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
@@ -280,18 +297,19 @@ export class SnowplowWorld {
   }
 
   private setupLightingAndTerrain(): void {
-    this.hemiLight = new THREE.HemisphereLight(0xdcedff, 0x5c728f, 0.92);
-    this.hemiLight.position.set(0, 40, 0);
+    this.hemiLight = new THREE.HemisphereLight(0xdcedff, 0x5c728f, 0.94);
+    this.hemiLight.position.set(0, 45, 0);
     this.scene.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xffe1b5, 2.05);
-    this.keyLight.position.set(24, 34, 18);
+    this.keyLight = new THREE.DirectionalLight(0xffe2b8, 2.05);
+    this.keyLight.position.set(26, 38, 22);
+    this.scene.add(this.keyLight.target);
     this.keyLight.castShadow = !this.isSoftwareGl;
     this.keyLight.shadow.mapSize.width = 1024;
     this.keyLight.shadow.mapSize.height = 1024;
     this.keyLight.shadow.camera.near = 5;
-    this.keyLight.shadow.camera.far = 110;
-    const d = 34;
+    this.keyLight.shadow.camera.far = 120;
+    const d = 38;
     this.keyLight.shadow.camera.left = -d;
     this.keyLight.shadow.camera.right = d;
     this.keyLight.shadow.camera.top = d;
@@ -300,15 +318,45 @@ export class SnowplowWorld {
     this.keyLight.shadow.normalBias = 0.02;
     this.scene.add(this.keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0x9ac4f8, 0.55);
-    rimLight.position.set(-20, 14, -22);
+    const rimLight = new THREE.DirectionalLight(0x9ac4f8, 0.6);
+    rimLight.position.set(-24, 16, -24);
     this.scene.add(rimLight);
 
-    const plazaGlow = new THREE.PointLight(0xffb84d, 5, 22, 1.8);
-    plazaGlow.position.set(0, 4.5, 0);
+    const plazaGlow = new THREE.PointLight(0xffb84d, 5, 26, 1.8);
+    plazaGlow.position.set(0, 5.0, 0);
     this.scene.add(plazaGlow);
 
-    // Wide surrounding alpine terrain
+    // Gradient winter sky dome so behind-truck chase camera sees warm alpine horizon
+    this.skyDomeMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: {
+        uTopColor: { value: _skyTopCalm.clone() },
+        uHorizonColor: { value: _skyCalm.clone() },
+      },
+      vertexShader: `
+        varying vec3 vWorldPos;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uTopColor;
+        uniform vec3 uHorizonColor;
+        varying vec3 vWorldPos;
+        void main() {
+          float h = clamp(normalize(vWorldPos).y, 0.0, 1.0);
+          vec3 col = mix(uHorizonColor, uTopColor, pow(h, 0.62));
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    const skyDome = new THREE.Mesh(new THREE.SphereGeometry(185, 24, 16), this.skyDomeMat);
+    this.scene.add(skyDome);
+
+    // Wide surrounding alpine terrain accommodating 56x56 districts comfortably
     const valleyFloorMat = new THREE.MeshStandardMaterial({
       color: 0xe6eff9,
       bumpMap: this.textures.snowBumpMap,
@@ -316,25 +364,28 @@ export class SnowplowWorld {
       roughness: 0.86,
       metalness: 0.02,
     });
-    const valleyFloor = new THREE.Mesh(new THREE.PlaneGeometry(210, 210), valleyFloorMat);
+    const valleyFloor = new THREE.Mesh(new THREE.PlaneGeometry(320, 320), valleyFloorMat);
     valleyFloor.rotation.x = -Math.PI / 2;
     valleyFloor.position.y = -0.03;
     valleyFloor.receiveShadow = true;
     this.scene.add(valleyFloor);
 
-    // Natural perimeter snow hills & pine ring
-    const hillMat = new THREE.MeshStandardMaterial({ color: 0xdfecf9, roughness: 0.88 });
+    // Sculpted snow-capped perimeter mountain peaks & hills well outside 56x56 play bounds (halfExtent 42m)
+    const hillMat = new THREE.MeshStandardMaterial({ color: 0xd9e8f7, roughness: 0.88 });
+    const peakRockMat = new THREE.MeshStandardMaterial({ color: 0x6c8099, roughness: 0.9 });
+    const peakSnowMat = new THREE.MeshStandardMaterial({ color: 0xf4f9ff, roughness: 0.78 });
+
     const hillPositions: Array<[number, number, number, number]> = [
-      [-42, -38, 14, 5.2],
-      [42, -40, 16, 6.0],
-      [-44, 38, 15, 5.4],
-      [43, 40, 16, 5.8],
-      [0, -48, 20, 6.8],
-      [-50, 0, 17, 5.4],
-      [50, 0, 18, 5.8],
-      [0, 50, 18, 5.2],
+      [-64, -58, 19, 8.2],
+      [64, -60, 22, 9.6],
+      [-66, 58, 20, 7.8],
+      [65, 60, 21, 8.8],
+      [0, -76, 26, 12.5],
+      [-76, 0, 22, 9.2],
+      [76, 0, 24, 10.4],
+      [0, 76, 24, 8.8],
     ];
-    hillPositions.forEach(([hx, hz, rad, height]) => {
+    hillPositions.forEach(([hx, hz, rad, height], idx) => {
       const mound = new THREE.Mesh(
         new THREE.SphereGeometry(rad, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.5),
         hillMat,
@@ -343,22 +394,35 @@ export class SnowplowWorld {
       mound.position.set(hx, -0.2, hz);
       mound.receiveShadow = true;
       this.scene.add(mound);
+
+      // Distant jagged alpine peak crest behind the hill
+      const peakH = height * 1.9 + (idx % 2) * 3;
+      const peakR = rad * 0.62;
+      const peak = new THREE.Mesh(new THREE.ConeGeometry(peakR, peakH, 6), peakRockMat);
+      peak.position.set(hx * 1.16, peakH * 0.45, hz * 1.16);
+      peak.rotation.y = idx * 0.7;
+      this.scene.add(peak);
+
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(peakR * 0.58, peakH * 0.52, 6), peakSnowMat);
+      cap.position.set(hx * 1.16, peakH * 0.68, hz * 1.16);
+      cap.rotation.y = idx * 0.7;
+      this.scene.add(cap);
     });
 
-    const outerConeGeo = new THREE.ConeGeometry(1.2, 3.4, 7);
-    outerConeGeo.translate(0, 1.7, 0);
+    const outerConeGeo = new THREE.ConeGeometry(1.3, 3.8, 7);
+    outerConeGeo.translate(0, 1.9, 0);
     const outerPineMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82 });
-    const outerForest = new THREE.InstancedMesh(outerConeGeo, outerPineMat, 48);
-    for (let i = 0; i < 48; i++) {
-      const ang = (i / 48) * Math.PI * 2;
-      const dist = 36 + (i % 4) * 4.2;
+    const outerForest = new THREE.InstancedMesh(outerConeGeo, outerPineMat, 72);
+    for (let i = 0; i < 72; i++) {
+      const ang = (i / 72) * Math.PI * 2;
+      const dist = 50 + (i % 5) * 4.5;
       const px = Math.cos(ang) * dist;
       const pz = Math.sin(ang) * dist;
-      const sc = 0.85 + ((i * 7) % 10) * 0.045;
+      const sc = 0.9 + ((i * 7) % 10) * 0.055;
       _pos.set(px, -0.02, pz);
       _euler.set(0, ang, 0);
       _quat.setFromEuler(_euler);
-      _scale.set(sc, sc * 1.15, sc);
+      _scale.set(sc, sc * 1.2, sc);
       _mat4.compose(_pos, _quat, _scale);
       outerForest.setMatrixAt(i, _mat4);
       _color.setHex(i % 2 === 0 ? 0x2b5742 : 0x32624c);
@@ -375,6 +439,7 @@ export class SnowplowWorld {
       const child = this.districtGroup.children[0];
       this.districtGroup.remove(child);
     }
+    this.animatedWindmills = [];
 
     const deckSpan = this.layout.gridSize * this.layout.tileSize - 2.2;
 
@@ -401,7 +466,7 @@ export class SnowplowWorld {
       const plazaSize = this.layout.biome === 'city' ? 12.2 : 15.2;
       const plazaDeck = new THREE.Mesh(new THREE.PlaneGeometry(plazaSize, plazaSize), plazaMat);
       plazaDeck.rotation.x = -Math.PI / 2;
-      plazaDeck.position.y = 0.015;
+      plazaDeck.position.set(this.layout.plazaX, 0.015, this.layout.plazaZ);
       plazaDeck.receiveShadow = true;
       this.districtGroup.add(plazaDeck);
     }
@@ -415,6 +480,9 @@ export class SnowplowWorld {
         mesh = createCityBuilding(obs.variant, this.textures);
       } else if (obs.kind === 'barn') {
         mesh = createFarmBarn(this.textures);
+        if (mesh.userData.windmillRotor) {
+          this.animatedWindmills.push(mesh.userData.windmillRotor as THREE.Object3D);
+        }
       } else if (obs.kind === 'boulder') {
         mesh = createSnowBoulder(this.textures);
       } else if (obs.kind === 'cabin') {
@@ -815,6 +883,7 @@ export class SnowplowWorld {
     this.heldKeys.clear();
     this.garageOpen = false;
     this.runSummary = null;
+    this.snapCameraBehindTruck();
     this.setPhase('playing');
     this.sound.setActive(true);
     this.emitHud();
@@ -837,7 +906,7 @@ export class SnowplowWorld {
 
   public restartDistrict(): void {
     this.sound.unlock();
-    this.layoutNonce += 1;
+    this.layoutNonce += 1 + Math.floor(Math.random() * 17);
     this.loadDistrict(this.districtIndex);
     this.setPhase('playing');
     this.sound.setActive(true);
@@ -846,6 +915,7 @@ export class SnowplowWorld {
 
   public nextDistrict(): void {
     this.sound.unlock();
+    this.layoutNonce += 1 + Math.floor(Math.random() * 17);
     this.loadDistrict(this.districtIndex + 1);
     this.setPhase('playing');
     this.sound.setActive(true);
@@ -855,7 +925,7 @@ export class SnowplowWorld {
   public generateNewDistrictFromConfig(config: CustomDistrictConfig): void {
     this.sound.unlock();
     this.customConfig = { ...config };
-    this.layoutNonce += 1;
+    this.layoutNonce += 1 + Math.floor(Math.random() * 17);
     this.loadDistrict(this.districtIndex);
     this.emitHud();
   }
@@ -863,11 +933,12 @@ export class SnowplowWorld {
   public returnToTitle(): void {
     this.heldKeys.clear();
     this.garageOpen = false;
-    this.layoutNonce = 0;
+    this.layoutNonce += 1 + Math.floor(Math.random() * 31);
     this.vehicleId = 'pickup';
     this.unlockedVehicles = ['pickup'];
     this.upgrades = { ...INITIAL_UPGRADES };
     this.coins = 0;
+    this.coinBucket.fraction = 0;
     this.score = 0;
     this.rebuildVehicleMesh();
     this.loadDistrict(1);
@@ -879,6 +950,11 @@ export class SnowplowWorld {
   public toggleMute(): void {
     this.sound.unlock();
     this.sound.setMuted(!this.sound.isMuted());
+    this.emitHud();
+  }
+
+  public toggleCameraMode(): void {
+    this.cameraMode = this.cameraMode === 'chase' ? 'iso' : 'chase';
     this.emitHud();
   }
 
@@ -944,6 +1020,7 @@ export class SnowplowWorld {
   private rebuildVehicleMesh(): void {
     this.scene.remove(this.truckRig.group);
     this.truckRig = createSnowplowVehicle(this.vehicleId, this.textures);
+    this.truckRig.group.add(this.truckBeaconLight);
     const specs = getDerivedSpecs(this.upgrades, this.vehicleId);
     this.truckRig.setBladeScale(specs.bladeVisualScale);
     this.truckRig.setHeatLevel(this.upgrades.hotWaterSystem);
@@ -955,6 +1032,8 @@ export class SnowplowWorld {
     this.districtIndex = index;
     this.layout = generateDistrictLayout(index, this.customConfig, this.layoutNonce);
     this.truck = this.makeInitialTruck();
+    this.camYaw = this.layout.spawnAngle;
+    this.camLift = 0;
     this.combo = {
       count: 0,
       multiplier: 1,
@@ -968,6 +1047,41 @@ export class SnowplowWorld {
     this.heldKeys.clear();
     this.buildDistrictScene();
     this.syncTruckTransform(0);
+    this.snapCameraBehindTruck();
+  }
+
+  private snapCameraBehindTruck(): void {
+    this.camYaw = this.truck.angle;
+    const sinA = Math.sin(this.camYaw);
+    const cosA = Math.cos(this.camYaw);
+    this.camFocus.set(this.truck.x + sinA * 3.4, 1.35, this.truck.z + cosA * 3.4);
+    if (this.cameraMode === 'chase') {
+      const targetBack = this.vehicleId === 'bigRig' ? 11.8 : 10.2;
+      const baseH = this.vehicleId === 'bigRig' ? 7.2 : 6.2;
+      let safeBack = targetBack;
+      let lift = 0;
+      for (let s = 1; s <= 6; s++) {
+        const d = (targetBack * s) / 6;
+        const px = this.truck.x - sinA * d;
+        const pz = this.truck.z - cosA * d;
+        for (const obs of this.layout.obstacles) {
+          if (obs.kind === 'building' || obs.kind === 'clocktower' || obs.kind === 'cabin' || obs.kind === 'barn') {
+            if (Math.hypot(px - obs.x, pz - obs.z) < obs.radius + 1.65) {
+              safeBack = Math.min(safeBack, Math.max(4.6, d - 1.5));
+              lift = Math.max(lift, 2.4);
+            }
+          }
+        }
+      }
+      this.camLift = lift;
+      this.camera.position.set(this.truck.x - sinA * safeBack, baseH + lift, this.truck.z - cosA * safeBack);
+      this.camera.fov = 46;
+    } else {
+      this.camera.position.set(this.camFocus.x + 18.5, 20.5, this.camFocus.z + 19.5);
+      this.camera.fov = 34;
+    }
+    this.camera.updateProjectionMatrix();
+    this.camera.lookAt(this.camFocus);
   }
 
   private setPhase(phase: GamePhase): void {
@@ -1003,6 +1117,11 @@ export class SnowplowWorld {
     if (this.truck.saltActive) {
       this.truckRig.saltSpinner.rotation.y += dt * 16;
     }
+    const bladeLoad =
+      Math.abs(this.truck.speed) > 0.6
+        ? Math.min(1, (this.truck.underSnowDepth / 3.0) * Math.min(1, Math.abs(this.truck.speed) / 4))
+        : 0;
+    this.truckRig.setBladeLoad(bladeLoad);
     this.truckRig.setHotWaterActive(this.truck.hotWaterActive);
   }
 
@@ -1016,7 +1135,13 @@ export class SnowplowWorld {
     this.lastTime = now;
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
 
-    this.truckRig.beaconMat.emissiveIntensity = 1.1 + Math.sin(now * 0.01) * 0.65;
+    const pulse = 1.1 + Math.sin(now * 0.01) * 0.65;
+    this.truckRig.beaconMat.emissiveIntensity = pulse;
+    this.truckBeaconLight.intensity = 2.6 + pulse * 1.4;
+
+    for (const rotor of this.animatedWindmills) {
+      rotor.rotation.z += dt * 1.8;
+    }
 
     // Weather atmosphere progression
     this.weatherTime += dt;
@@ -1026,16 +1151,21 @@ export class SnowplowWorld {
 
     if (wInfo.weather === 'blizzard') {
       _skyTarget.copy(_skyBlizzard);
+      _skyTopTarget.copy(_skyTopBlizzard);
     } else if (wInfo.weather === 'clear') {
       _skyTarget.copy(_skyClear);
+      _skyTopTarget.copy(_skyTopClear);
     } else {
       _skyTarget.copy(_skyCalm);
+      _skyTopTarget.copy(_skyTopCalm);
     }
     if (this.scene.background instanceof THREE.Color) {
       this.scene.background.lerp(_skyTarget, Math.min(1, dt * 0.8));
       this.sceneFog.color.copy(this.scene.background);
+      this.skyDomeMat.uniforms.uHorizonColor.value.copy(this.scene.background);
+      this.skyDomeMat.uniforms.uTopColor.value.lerp(_skyTopTarget, Math.min(1, dt * 0.8));
     }
-    const targetDensity = wInfo.weather === 'blizzard' ? 0.0145 : wInfo.weather === 'flurry' ? 0.0102 : 0.0072;
+    const targetDensity = wInfo.weather === 'blizzard' ? 0.0135 : wInfo.weather === 'flurry' ? 0.0092 : 0.0062;
     this.sceneFog.density = THREE.MathUtils.damp(this.sceneFog.density, targetDensity, 1.5, dt);
     this.keyLight.intensity = THREE.MathUtils.damp(
       this.keyLight.intensity,
@@ -1046,10 +1176,12 @@ export class SnowplowWorld {
 
     if (this.phase === 'title') {
       this.titleOrbitAngle += dt * 0.16;
-      const panX = Math.sin(this.titleOrbitAngle) * 6.5;
-      const panZ = 6 + Math.cos(this.titleOrbitAngle * 0.7) * 4.0;
-      this.camFocus.set(panX, 1.5, panZ);
-      this.camera.position.set(panX + 22, 21, panZ + 23);
+      const panX = this.layout.plazaX + Math.sin(this.titleOrbitAngle) * 7.5;
+      const panZ = this.layout.plazaZ + 5 + Math.cos(this.titleOrbitAngle * 0.7) * 5.0;
+      this.camFocus.set(panX, 1.8, panZ);
+      this.camera.fov = 38;
+      this.camera.updateProjectionMatrix();
+      this.camera.position.set(panX + 24, 21, panZ + 24);
       this.camera.lookAt(this.camFocus);
       this.updateParticles(dt, wInfo.windStrength);
     } else if (this.phase === 'playing') {
@@ -1060,6 +1192,10 @@ export class SnowplowWorld {
       this.sound.updateEngine(0, false);
       this.sound.updateWeatherAndSystems(0, false, false);
     }
+
+    // Keep shadow frustum centered around active view
+    this.keyLight.position.set(this.camFocus.x + 26, 38, this.camFocus.z + 22);
+    this.keyLight.target.position.set(this.camFocus.x, 0, this.camFocus.z);
 
     this.renderer.render(this.scene, this.camera);
 
@@ -1174,7 +1310,9 @@ export class SnowplowWorld {
     this.combo = stepCombo(this.combo, dt, totalNewCleared, specs.comboHoldDuration);
 
     if (totalNewCleared > 0) {
-      this.coins += plowHit.totalCoins + saltHit.totalCoins + steamHit.totalCoins;
+      const gainedCoinValue =
+        plowHit.totalCoinValue + saltHit.totalCoinValue + steamHit.totalCoinValue;
+      this.coins += grantAccumulatedCoins(this.coinBucket, gainedCoinValue);
       this.score += plowHit.totalScore + saltHit.totalScore + steamHit.totalScore;
       this.trauma = Math.min(0.65, this.trauma + Math.min(0.22, totalNewCleared * 0.04));
 
@@ -1271,26 +1409,131 @@ export class SnowplowWorld {
   }
 
   private updateGameplayCamera(dt: number): void {
-    const sinA = Math.sin(this.truck.angle);
-    const cosA = Math.cos(this.truck.angle);
-    const lookAhead = Math.min(3.0, Math.abs(this.truck.speed) * 0.24);
-    const desiredX = this.truck.x + sinA * lookAhead;
-    const desiredZ = this.truck.z + cosA * lookAhead;
-
-    this.camFocus.x = THREE.MathUtils.damp(this.camFocus.x, desiredX, 6.5, dt);
-    this.camFocus.y = THREE.MathUtils.damp(this.camFocus.y, 0.85, 6.5, dt);
-    this.camFocus.z = THREE.MathUtils.damp(this.camFocus.z, desiredZ, 6.5, dt);
-
     this.trauma = Math.max(0, this.trauma - dt * 1.9);
-    const shake = this.trauma * this.trauma * 0.45;
+    const shake = this.trauma * this.trauma * 0.42;
     const sx = (Math.random() - 0.5) * shake;
     const sy = (Math.random() - 0.5) * shake;
 
-    _camTarget.set(this.camFocus.x + 18.5 + sx, 20.5 + sy, this.camFocus.z + 19.5);
-    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _camTarget.x, 7.5, dt);
-    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _camTarget.y, 7.5, dt);
-    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camTarget.z, 7.5, dt);
+    if (this.cameraMode === 'chase') {
+      // Smooth behind-the-truck chase camera yaw tracking with shortest-angle wrap
+      const angleDiff = Math.atan2(
+        Math.sin(this.truck.angle - this.camYaw),
+        Math.cos(this.truck.angle - this.camYaw),
+      );
+      this.camYaw += angleDiff * (1 - Math.exp(-5.8 * dt));
+
+      const sinT = Math.sin(this.truck.angle);
+      const cosT = Math.cos(this.truck.angle);
+      const lookAhead = Math.min(3.5, Math.abs(this.truck.speed) * 0.22);
+      const desiredFocusX = this.truck.x + sinT * (3.2 + lookAhead);
+      const desiredFocusZ = this.truck.z + cosT * (3.2 + lookAhead);
+
+      this.camFocus.x = THREE.MathUtils.damp(this.camFocus.x, desiredFocusX, 9.0, dt);
+      this.camFocus.y = THREE.MathUtils.damp(this.camFocus.y, 1.35, 8.0, dt);
+      this.camFocus.z = THREE.MathUtils.damp(this.camFocus.z, desiredFocusZ, 9.0, dt);
+
+      const sinC = Math.sin(this.camYaw);
+      const cosC = Math.cos(this.camYaw);
+      const targetBackDist = (this.vehicleId === 'bigRig' ? 11.8 : 10.2) + (this.truck.isBoosting ? 1.1 : 0);
+      const baseH = this.vehicleId === 'bigRig' ? 7.2 : 6.2;
+
+      // Spring-arm obstacle check along segment from truck to chase camera
+      let safeBackDist = targetBackDist;
+      let needsLift = 0;
+      const steps = 6;
+      for (let s = 1; s <= steps; s++) {
+        const d = (targetBackDist * s) / steps;
+        const px = this.truck.x - sinC * d;
+        const pz = this.truck.z - cosC * d;
+        for (const obs of this.layout.obstacles) {
+          if (obs.kind === 'building' || obs.kind === 'clocktower' || obs.kind === 'cabin' || obs.kind === 'barn') {
+            const distToObs = Math.hypot(px - obs.x, pz - obs.z);
+            if (distToObs < obs.radius + 1.65) {
+              safeBackDist = Math.min(safeBackDist, Math.max(4.6, d - 1.5));
+              needsLift = Math.max(needsLift, 2.4);
+            }
+          }
+        }
+      }
+
+      const rawCamX = this.truck.x - sinC * safeBackDist;
+      const rawCamZ = this.truck.z - cosC * safeBackDist;
+      this.camLift = THREE.MathUtils.damp(this.camLift, needsLift, 7.5, dt);
+
+      _camTarget.set(rawCamX + sx, baseH + this.camLift + sy, rawCamZ);
+      this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _camTarget.x, 10.5, dt);
+      this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _camTarget.y, 9.0, dt);
+      this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camTarget.z, 10.5, dt);
+
+      const targetFov = this.truck.isBoosting ? 52 : 46 + Math.min(2.5, Math.abs(this.truck.speed) * 0.22);
+      if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+        this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 6.0, dt);
+        this.camera.updateProjectionMatrix();
+      }
+    } else {
+      const sinA = Math.sin(this.truck.angle);
+      const cosA = Math.cos(this.truck.angle);
+      const lookAhead = Math.min(3.0, Math.abs(this.truck.speed) * 0.24);
+      this.camFocus.x = THREE.MathUtils.damp(this.camFocus.x, this.truck.x + sinA * lookAhead, 6.5, dt);
+      this.camFocus.y = THREE.MathUtils.damp(this.camFocus.y, 0.85, 6.5, dt);
+      this.camFocus.z = THREE.MathUtils.damp(this.camFocus.z, this.truck.z + cosA * lookAhead, 6.5, dt);
+
+      _camTarget.set(this.camFocus.x + 18.5 + sx, 20.5 + sy, this.camFocus.z + 19.5);
+      this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _camTarget.x, 7.5, dt);
+      this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _camTarget.y, 7.5, dt);
+      this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camTarget.z, 7.5, dt);
+
+      if (Math.abs(this.camera.fov - 34) > 0.05) {
+        this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 34, 6.0, dt);
+        this.camera.updateProjectionMatrix();
+      }
+    }
+
     this.camera.lookAt(this.camFocus);
+  }
+
+  public drawMinimap(canvas: HTMLCanvasElement): void {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const size = canvas.width;
+    ctx.clearRect(0, 0, size, size);
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, 0, size, size);
+
+    const g = this.layout.gridSize;
+    const cellPx = size / g;
+    for (let i = 0; i < this.layout.cells.length; i++) {
+      const c = this.layout.cells[i];
+      if (!c.isPlayable) continue;
+      const x = c.gx * cellPx;
+      const y = c.gz * cellPx;
+      if (c.depth <= 0) {
+        ctx.fillStyle = c.saltTimer > 0 ? '#d97706' : '#475569';
+      } else {
+        ctx.fillStyle = c.depth >= 2.5 ? '#bae6fd' : '#f1f5f9';
+      }
+      ctx.fillRect(x, y, Math.ceil(cellPx), Math.ceil(cellPx));
+    }
+
+    // Truck indicator
+    const halfExtent = (g * this.layout.tileSize) / 2;
+    const tx = ((this.truck.x + halfExtent) / (g * this.layout.tileSize)) * size;
+    const ty = ((this.truck.z + halfExtent) / (g * this.layout.tileSize)) * size;
+
+    ctx.save();
+    ctx.translate(tx, ty);
+    ctx.rotate(-this.truck.angle + Math.PI);
+    ctx.fillStyle = '#ef4444';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(0, -5);
+    ctx.lineTo(4, 4);
+    ctx.lineTo(-4, 4);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
   }
 
   private emitHud(): void {
@@ -1308,6 +1551,7 @@ export class SnowplowWorld {
       districtSubtitle: this.layout.subtitle,
       weather: this.currentWeather,
       weatherLabel: this.weatherLabel,
+      cameraMode: this.cameraMode,
       vehicleId: this.vehicleId,
       unlockedVehicles: [...this.unlockedVehicles],
       coins: this.coins,
@@ -1378,6 +1622,8 @@ export class SnowplowWorld {
         this.toggleGarage();
       } else if (code === 'KeyQ') {
         this.toggleSaltSpreader();
+      } else if (code === 'KeyC') {
+        this.toggleCameraMode();
       } else if (code === 'KeyM') {
         this.toggleMute();
       } else if (code === 'KeyR') {

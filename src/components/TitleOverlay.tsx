@@ -185,7 +185,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
 
       <div className="flex justify-center">
         <p className="text-xs sm:text-sm font-semibold tracking-wide text-[#f8fafc] hud-text-stroke text-center">
-          WASD Drive · Space Boost · Q Salt Spreader · F Hot Water Jet · E Fleet &amp; Upgrades · Esc Pause
+          WASD Drive · Space Boost · Q Salt Spreader · F Hot Water Jet · C Camera · E Fleet &amp; Upgrades · Esc Pause
         </p>
       </div>
     </div>

@@ -31,7 +31,7 @@ export const VEHICLE_DEFS: VehicleDef[] = [
     id: 'bigRig',
     name: 'Titan Heavy Rig',
     tagline: '6x6 municipal hauler · Crushes deep drifts',
-    cost: 75,
+    cost: 85,
     speedMult: 0.94,
     snowPowerMult: 1.85,
     bladeScaleMult: 1.38,
@@ -43,7 +43,7 @@ export const VEHICLE_DEFS: VehicleDef[] = [
     id: 'trackedSki',
     name: 'Glacier Ski-Plow',
     tagline: 'Tracked crawler + front skis · Ignores deep snow',
-    cost: 120,
+    cost: 145,
     speedMult: 1.06,
     snowPowerMult: 2.6,
     bladeScaleMult: 1.28,
@@ -60,7 +60,7 @@ export const UPGRADE_DEFS: UpgradeDef[] = [
     name: 'Wide V-Blade',
     role: 'Sweeps wider snow lanes per pass',
     maxLevel: 5,
-    baseCost: 18,
+    baseCost: 16,
     costMultiplier: 1.65,
     accentColor: '#f59e0b',
   },
@@ -70,7 +70,7 @@ export const UPGRADE_DEFS: UpgradeDef[] = [
     name: 'Diesel Torque',
     role: 'Higher speed & pushes deep snow faster',
     maxLevel: 5,
-    baseCost: 22,
+    baseCost: 20,
     costMultiplier: 1.65,
     accentColor: '#ef4444',
   },
@@ -80,7 +80,7 @@ export const UPGRADE_DEFS: UpgradeDef[] = [
     name: 'Salt Spreader',
     role: 'Wider salt spray [Q] & bigger brine tank',
     maxLevel: 5,
-    baseCost: 20,
+    baseCost: 18,
     costMultiplier: 1.6,
     accentColor: '#eab308',
   },
@@ -90,7 +90,7 @@ export const UPGRADE_DEFS: UpgradeDef[] = [
     name: 'Hot Water Jet',
     role: 'Hotter steam blast [F] & faster boiler charge',
     maxLevel: 5,
-    baseCost: 24,
+    baseCost: 22,
     costMultiplier: 1.68,
     accentColor: '#fb923c',
   },
@@ -100,7 +100,7 @@ export const UPGRADE_DEFS: UpgradeDef[] = [
     name: 'Thermos Combo',
     role: 'Longer combo hold & +15% coin bonus',
     maxLevel: 5,
-    baseCost: 18,
+    baseCost: 16,
     costMultiplier: 1.6,
     accentColor: '#38bdf8',
   },
@@ -242,21 +242,36 @@ export function calculateSnowReward(
   clearedMaxDepth: number,
   multiplier: number,
   coinBonusFactor: number,
-): { coins: number; score: number } {
-  const baseCoins =
-    clearedMaxDepth >= 3.2
-      ? 8
-      : clearedMaxDepth >= 2.2
-        ? 5
-        : clearedMaxDepth >= 1.3
-          ? 3
-          : 2;
-  const coins = Math.max(2, Math.round(baseCoins * multiplier * coinBonusFactor));
-  const score = Math.round(baseCoins * 25 * multiplier);
-  return { coins, score };
+): { coinValue: number; score: number } {
+  // Balanced fractional coin economy: ~2 powder tiles per coin; deep drifts pay more; combo helps without runaway inflation
+  const baseCoinValue =
+    clearedMaxDepth >= 3.3
+      ? 1.65
+      : clearedMaxDepth >= 2.5
+        ? 1.2
+        : clearedMaxDepth >= 1.6
+          ? 0.82
+          : 0.52;
+  const comboCoinMult = 1 + (Math.max(1, multiplier) - 1) * 0.22;
+  const coinValue = baseCoinValue * comboCoinMult * coinBonusFactor;
+  const baseScore = clearedMaxDepth >= 2.5 ? 60 : clearedMaxDepth >= 1.6 ? 40 : 25;
+  const score = Math.round(baseScore * multiplier);
+  return { coinValue, score };
 }
 
-// Deterministic Mulberry32 PRNG so every district number & custom config creates a unique new map
+export function grantAccumulatedCoins(
+  bucket: { fraction: number },
+  addedCoinValue: number,
+): number {
+  bucket.fraction += addedCoinValue;
+  const whole = Math.floor(bucket.fraction + 1e-6);
+  if (whole > 0) {
+    bucket.fraction = Math.max(0, bucket.fraction - whole);
+  }
+  return whole;
+}
+
+// Deterministic Mulberry32 PRNG so every district number & nonce creates a unique new map
 function createRng(seed: number): () => number {
   let t = seed >>> 0;
   return () => {
@@ -270,9 +285,30 @@ function createRng(seed: number): () => number {
 const BIOME_ORDER: DistrictBiome[] = ['village', 'city', 'fields'];
 
 const BIOME_NAMES: Record<DistrictBiome, string[]> = {
-  village: ['Pinebrook Square', 'Larchwood Hamlet', 'Hollybell Hollow', 'Timberline Crossing'],
-  city: ['Frosthaven Metro', 'Northgate Avenue', 'Boreal Midtown', 'Winterbridge Plaza'],
-  fields: ['Summit Snowfields', 'Glacier Meadows', 'Whitewind Valley', 'Highpass Pastures'],
+  village: [
+    'Pinebrook Square',
+    'Larchwood Hamlet',
+    'Hollybell Hollow',
+    'Timberline Crossing',
+    'Silverpine Landing',
+    'Hearthstone Ridge',
+  ],
+  city: [
+    'Frosthaven Metro',
+    'Northgate Avenue',
+    'Boreal Midtown',
+    'Winterbridge Plaza',
+    'Glacier Financial',
+    'Aurora Skyline',
+  ],
+  fields: [
+    'Summit Snowfields',
+    'Glacier Meadows',
+    'Whitewind Valley',
+    'Highpass Pastures',
+    'Driftwood Downs',
+    'Suncrest Plains',
+  ],
 };
 
 export function generateDistrictLayout(
@@ -280,30 +316,34 @@ export function generateDistrictLayout(
   customConfig: CustomDistrictConfig = DEFAULT_CUSTOM_CONFIG,
   layoutNonce = 0,
 ): DistrictLayout {
+  const biomeShift = layoutNonce % BIOME_ORDER.length;
   const biome: DistrictBiome =
     customConfig.biome === 'auto'
-      ? BIOME_ORDER[(districtIndex - 1) % BIOME_ORDER.length]
+      ? BIOME_ORDER[(districtIndex - 1 + biomeShift) % BIOME_ORDER.length]
       : customConfig.biome;
 
-  const gridSize = customConfig.size === 'large' ? 42 : 36;
+  const gridSize = customConfig.size === 'large' ? 56 : 44;
   const tileSize = 1.5;
   const halfExtent = (gridSize * tileSize) / 2;
-  const seed = districtIndex * 7919 + layoutNonce * 104729 + (biome === 'city' ? 31 : biome === 'fields' ? 67 : 13);
+  const seed =
+    districtIndex * 7919 +
+    layoutNonce * 104729 +
+    (biome === 'city' ? 313 : biome === 'fields' ? 677 : 137);
   const rng = createRng(seed);
 
   const namePool = BIOME_NAMES[biome];
-  const name = namePool[(districtIndex + layoutNonce) % namePool.length];
+  const name = namePool[Math.floor(rng() * namePool.length)];
   const subtitle =
     biome === 'city'
-      ? 'Urban Boulevards · Heavy traffic avenues & deep curbs'
+      ? 'Metropolitan Avenues · Towering blocks & heavy boulevard drifts'
       : biome === 'fields'
-        ? 'Open Snow Fields · Deep wind-carved drifts'
-        : 'Alpine Village · Cozy lanes & central square';
+        ? 'Expansive Snow Fields · Winding lanes & deep drifts'
+        : 'Alpine Village · Dynamic lanes & central square';
 
   const toWorld = (g: number) => (g + 0.5) * tileSize - halfExtent;
   const mid = Math.floor(gridSize / 2);
 
-  // Build procedural unique road/field grid mask (0=non-road, 1=road, 2=plaza, 3=open field)
+  // Build procedural dynamic road/field grid mask (0=non-road, 1=road, 2=plaza, 3=open field)
   const mask = new Uint8Array(gridSize * gridSize);
   const setMask = (gx: number, gz: number, val: number) => {
     if (gx >= 1 && gx < gridSize - 1 && gz >= 1 && gz < gridSize - 1) {
@@ -318,138 +358,167 @@ export function generateDistrictLayout(
     }
   };
 
+  // Shift central landmark/plaza slightly each map so intersections & skyline change every time
+  const plazaGx = mid + Math.floor((rng() - 0.5) * 6);
+  const plazaGz = mid + Math.floor((rng() - 0.5) * 6);
+  const plazaX = toWorld(plazaGx - 0.5);
+  const plazaZ = toWorld(plazaGz - 0.5);
+
   if (biome === 'fields') {
-    // Open Snow Fields: broad sweeping playable fields with winding groomed corridors
+    // Open Snow Fields: broad sweeping playable fields with dynamic curved lanes
     carveRect(2, 2, gridSize - 3, gridSize - 3, 3);
-    // Carve a few scenic country lane intersections through the center
-    carveRect(2, mid - 2, gridSize - 3, mid + 2, 1);
-    carveRect(mid - 2, 2, mid + 2, gridSize - 3, 1);
+    const wavePhase = rng() * Math.PI * 2;
+    const waveAmp = 2.2 + rng() * 2.5;
+    for (let g = 2; g <= gridSize - 3; g++) {
+      const gzCurve = Math.round(plazaGz + Math.sin(g * 0.16 + wavePhase) * waveAmp);
+      carveRect(g, gzCurve - 1, g, gzCurve + 1, 1);
+      const gxCurve = Math.round(plazaGx + Math.cos(g * 0.15 - wavePhase) * waveAmp);
+      carveRect(gxCurve - 1, g, gxCurve + 1, g, 1);
+    }
   } else if (biome === 'city') {
-    // Winter City: Procedural multi-avenue urban block grid
-    const ringMin = 3;
-    const ringMax = gridSize - 4;
+    // Bigger Dynamic Metropolis: variable outer boulevards + 3-4 randomized cross avenues + urban blocks
+    const ringMin = 3 + Math.floor(rng() * 2);
+    const ringMax = gridSize - 4 - Math.floor(rng() * 2);
     carveRect(ringMin, ringMin, ringMax, ringMin + 2, 1);
     carveRect(ringMin, ringMax - 2, ringMax, ringMax, 1);
     carveRect(ringMin, ringMin, ringMin + 2, ringMax, 1);
     carveRect(ringMax - 2, ringMin, ringMax, ringMax, 1);
 
-    // Central avenues (4 tiles wide)
-    carveRect(ringMin, mid - 2, ringMax, mid + 1, 1);
-    carveRect(mid - 2, ringMin, mid + 1, ringMax, 1);
+    // Grand central boulevards passing through the dynamic plaza (3-4 tiles wide)
+    carveRect(ringMin, plazaGz - 2, ringMax, plazaGz + 1, 1);
+    carveRect(plazaGx - 2, ringMin, plazaGx + 1, ringMax, 1);
 
-    // Random extra cross streets (2 tiles wide) unique per district so urban blocks stay full of buildings
-    const streetX = Math.floor(8 + rng() * 3);
-    const streetX2 = gridSize - 1 - streetX;
-    const streetZ = Math.floor(8 + rng() * 3);
-    const streetZ2 = gridSize - 1 - streetZ;
-    carveRect(streetX, ringMin, streetX + 1, ringMax, 1);
-    carveRect(streetX2 - 1, ringMin, streetX2, ringMax, 1);
-    carveRect(ringMin, streetZ, ringMax, streetZ + 1, 1);
-    carveRect(ringMin, streetZ2 - 1, ringMax, streetZ2, 1);
+    // Pick 2 randomized vertical & horizontal secondary avenues (2-3 tiles wide)
+    const xWest = Math.floor(ringMin + 6 + rng() * Math.max(3, plazaGx - ringMin - 11));
+    const xEast = Math.floor(plazaGx + 5 + rng() * Math.max(3, ringMax - plazaGx - 10));
+    const zNorth = Math.floor(ringMin + 6 + rng() * Math.max(3, plazaGz - ringMin - 11));
+    const zSouth = Math.floor(plazaGz + 5 + rng() * Math.max(3, ringMax - plazaGz - 10));
 
-    // Central urban plaza
-    carveRect(mid - 4, mid - 4, mid + 3, mid + 3, 2);
+    [xWest, xEast].forEach((ax) => {
+      if (ax > ringMin + 3 && ax < ringMax - 4) {
+        carveRect(ax, ringMin, ax + 1, ringMax, 1);
+      }
+    });
+    [zNorth, zSouth].forEach((az) => {
+      if (az > ringMin + 3 && az < ringMax - 4) {
+        carveRect(ringMin, az, ringMax, az + 1, 1);
+      }
+    });
+
+    // Optional diagonal parkway spur or pocket plaza on larger maps
+    const pocketX = rng() > 0.5 ? xWest : xEast;
+    const pocketZ = rng() > 0.5 ? zNorth : zSouth;
+    carveRect(pocketX - 2, pocketZ - 2, pocketX + 2, pocketZ + 2, 2);
+
+    // Central grand civic plaza
+    carveRect(plazaGx - 4, plazaGz - 4, plazaGx + 3, plazaGz + 3, 2);
   } else {
-    // Alpine Village: Procedural ring + cross + randomized side cul-de-sacs & plaza
-    const ringA = 3 + Math.floor(rng() * 2);
-    const ringB = gridSize - 4 - Math.floor(rng() * 2);
+    // Dynamic Alpine Village: shifted ring + winding central cross + randomized neighborhood spurs
+    const ringA = 3 + Math.floor(rng() * 3);
+    const ringB = gridSize - 4 - Math.floor(rng() * 3);
     carveRect(ringA, ringA, ringB, ringA + 2, 1);
     carveRect(ringA, ringB - 2, ringB, ringB, 1);
     carveRect(ringA, ringA, ringA + 2, ringB, 1);
     carveRect(ringB - 2, ringA, ringB, ringB, 1);
 
-    // Central cross avenues (4 tiles wide)
-    carveRect(2, mid - 2, gridSize - 3, mid + 1, 1);
-    carveRect(mid - 2, 2, mid + 1, gridSize - 3, 1);
+    carveRect(2, plazaGz - 2, gridSize - 3, plazaGz + 1, 1);
+    carveRect(plazaGx - 2, 2, plazaGx + 1, gridSize - 3, 1);
+    carveRect(plazaGx - 5, plazaGz - 5, plazaGx + 4, plazaGz + 4, 2);
 
-    // Central town square plaza
-    carveRect(mid - 5, mid - 5, mid + 4, mid + 4, 2);
-
-    // 3 random neighborhood spurs unique to this district
-    for (let s = 0; s < 3; s++) {
-      const sx = 6 + Math.floor(rng() * (gridSize - 14));
-      const sz = 6 + Math.floor(rng() * (gridSize - 14));
-      const w = 3 + Math.floor(rng() * 5);
-      const h = 3 + Math.floor(rng() * 4);
+    const spurCount = customConfig.size === 'large' ? 6 : 4;
+    for (let s = 0; s < spurCount; s++) {
+      const sx = 6 + Math.floor(rng() * (gridSize - 15));
+      const sz = 6 + Math.floor(rng() * (gridSize - 15));
+      const w = 3 + Math.floor(rng() * 6);
+      const h = 3 + Math.floor(rng() * 5);
       carveRect(sx, sz, sx + w, sz + h, 1);
     }
   }
 
-  // Always guarantee an unobstructed 4-tile-wide spawn corridor south of center facing -Z
-  const spawnGx = mid - 0.5;
+  // Spawn on the southern approach corridor aligned to plazaGx facing north (-Z)
+  const spawnGx = plazaGx - 0.5;
   const spawnGz = gridSize - 7.5;
-  carveRect(mid - 2, gridSize - 11, mid + 2, gridSize - 5, 1);
+  carveRect(plazaGx - 2, gridSize - 12, plazaGx + 1, gridSize - 4, 1);
   const spawnX = toWorld(spawnGx);
   const spawnZ = toWorld(spawnGz);
   const spawnAngle = Math.PI; // Facing north (-Z) toward center landmark
 
-  // Place Obstacles cleanly avoiding spawn lane and roads (except central monument)
+  // Place Obstacles cleanly avoiding spawn lane and roads
   const obstacles: ObstacleBox[] = [];
   const isNearSpawnCorridor = (wx: number, wz: number, extraRadius: number) => {
-    if (Math.abs(wx - spawnX) < 3.4 + extraRadius && wz > spawnZ - 7.5 && wz < spawnZ + 4.5) {
+    if (Math.abs(wx - spawnX) < 3.5 + extraRadius && wz > spawnZ - 8.5 && wz < spawnZ + 5.0) {
       return true;
     }
     return false;
   };
-  const overlapsExisting = (wx: number, wz: number, radius: number) => {
+  const overlapsExisting = (wx: number, wz: number, radius: number, padding = 1.0) => {
     for (const o of obstacles) {
-      if (Math.hypot(wx - o.x, wz - o.z) < o.radius + radius + 1.1) return true;
+      if (Math.hypot(wx - o.x, wz - o.z) < o.radius + radius + padding) return true;
     }
     return false;
   };
 
-  // Central landmark
+  // Central landmark (positioned at dynamic plaza center!)
   if (biome !== 'fields') {
     obstacles.push({
       id: 'landmark-center',
       kind: 'clocktower',
-      x: 0,
-      z: 0,
+      x: plazaX,
+      z: plazaZ,
       radius: 2.1,
       rotation: 0,
-      scale: biome === 'city' ? 1.15 : 1.0,
+      scale: biome === 'city' ? 1.25 : 1.05,
       variant: biome === 'city' ? 1 : 0,
     });
   } else {
-    // Scenic field barn off-center so center meadow stays wide open
-    obstacles.push({
-      id: 'barn-north',
-      kind: 'barn',
-      x: toWorld(mid - 7),
-      z: toWorld(6),
-      radius: 2.8,
-      rotation: 0.2,
-      scale: 1.1,
-      variant: 0,
-    });
-    obstacles.push({
-      id: 'barn-east',
-      kind: 'barn',
-      x: toWorld(gridSize - 7),
-      z: toWorld(mid - 5),
-      radius: 2.8,
-      rotation: -Math.PI * 0.45,
-      scale: 1.0,
-      variant: 1,
+    const barnSpots: Array<[number, number, number]> = [
+      [toWorld(Math.max(6, plazaGx - 10)), toWorld(7 + Math.floor(rng() * 4)), 0.15 + rng() * 0.3],
+      [toWorld(gridSize - 8), toWorld(Math.max(8, plazaGz - 6)), -Math.PI * 0.45],
+      [toWorld(8 + Math.floor(rng() * 4)), toWorld(gridSize - 10), Math.PI * 0.35],
+    ];
+    barnSpots.forEach(([bx, bz, rot], idx) => {
+      if (!isNearSpawnCorridor(bx, bz, 3.0)) {
+        obstacles.push({
+          id: `barn-${idx}`,
+          kind: 'barn',
+          x: bx,
+          z: bz,
+          radius: 2.85,
+          rotation: rot,
+          scale: 1.0 + rng() * 0.16,
+          variant: idx % 2,
+        });
+      }
     });
   }
 
-  // Place buildings/cabins/trees/boulders procedurally in non-road blocks (or scattered islands in fields)
-  const desiredStructures = biome === 'city' ? 18 : biome === 'village' ? 10 : 4;
-  for (let attempt = 0; attempt < 320 && obstacles.length < desiredStructures + 2; attempt++) {
+  // Place buildings/cabins/boulders procedurally across dynamic blocks
+  const desiredStructures =
+    biome === 'city'
+      ? customConfig.size === 'large'
+        ? 36
+        : 26
+      : biome === 'village'
+        ? customConfig.size === 'large'
+          ? 18
+          : 13
+        : customConfig.size === 'large'
+          ? 8
+          : 5;
+
+  for (let attempt = 0; attempt < 520 && obstacles.length < desiredStructures + 3; attempt++) {
     const gx = 2 + Math.floor(rng() * (gridSize - 4));
     const gz = 2 + Math.floor(rng() * (gridSize - 4));
     const cellVal = mask[gz * gridSize + gx];
     if (biome !== 'fields' && cellVal !== 0) continue;
-    if (biome === 'fields' && cellVal === 1) continue; // keep carved lanes clear
+    if (biome === 'fields' && cellVal === 1) continue;
 
     const wx = toWorld(gx);
     const wz = toWorld(gz);
-    const radius = biome === 'city' ? 2.25 : biome === 'fields' ? 1.8 : 2.3;
+    const radius = biome === 'city' ? 2.2 : biome === 'fields' ? 1.8 : 2.3;
     if (isNearSpawnCorridor(wx, wz, radius)) continue;
-    if (overlapsExisting(wx, wz, radius)) continue;
+    if (overlapsExisting(wx, wz, radius, biome === 'city' ? 0.75 : 1.05)) continue;
 
-    // Ensure non-road footing for structures (city buildings fit snugger on urban corners)
     if (biome === 'village') {
       let clearBlock = true;
       for (let dz = -1; dz <= 1; dz++) {
@@ -465,7 +534,7 @@ export function generateDistrictLayout(
           if (mask[(gz + dz) * gridSize + (gx + dx)] === 0) zeroNeighbors++;
         }
       }
-      if (zeroNeighbors < 6) continue;
+      if (zeroNeighbors < 5) continue;
     }
 
     obstacles.push({
@@ -475,19 +544,21 @@ export function generateDistrictLayout(
       z: wz,
       radius,
       rotation: Math.floor(rng() * 4) * (Math.PI / 2),
-      scale: 0.92 + rng() * 0.22,
-      variant: Math.floor(rng() * 3),
+      scale: biome === 'city' ? 0.94 + rng() * 0.24 : 0.92 + rng() * 0.22,
+      variant: Math.floor(rng() * 5),
     });
   }
 
-  // Streetlamps around plaza / avenues
+  // Streetlamps around plaza & avenues
   if (biome !== 'fields') {
-    const lampOffset = biome === 'city' ? 4.2 : 4.8;
+    const lampOffset = biome === 'city' ? 4.4 : 4.9;
     const corners: Array<[number, number]> = [
-      [-lampOffset, -lampOffset],
-      [lampOffset, -lampOffset],
-      [-lampOffset, lampOffset],
-      [lampOffset, lampOffset],
+      [plazaX - lampOffset, plazaZ - lampOffset],
+      [plazaX + lampOffset, plazaZ - lampOffset],
+      [plazaX - lampOffset, plazaZ + lampOffset],
+      [plazaX + lampOffset, plazaZ + lampOffset],
+      [spawnX - 3.6, spawnZ - 6.0],
+      [spawnX + 3.6, spawnZ - 6.0],
     ];
     corners.forEach(([lx, lz], idx) => {
       if (!overlapsExisting(lx, lz, 0.5) && !isNearSpawnCorridor(lx, lz, 0.5)) {
@@ -506,8 +577,19 @@ export function generateDistrictLayout(
   }
 
   // Pine trees & snowmen
-  const treeTarget = biome === 'fields' ? 18 : biome === 'village' ? 16 : 8;
-  for (let attempt = 0; attempt < 220 && obstacles.length < desiredStructures + treeTarget + 6; attempt++) {
+  const treeTarget =
+    biome === 'fields'
+      ? customConfig.size === 'large'
+        ? 28
+        : 20
+      : biome === 'village'
+        ? 22
+        : 14;
+  for (
+    let attempt = 0;
+    attempt < 300 && obstacles.length < desiredStructures + treeTarget + 8;
+    attempt++
+  ) {
     const gx = 1 + Math.floor(rng() * (gridSize - 2));
     const gz = 1 + Math.floor(rng() * (gridSize - 2));
     const cellVal = mask[gz * gridSize + gx];
@@ -519,7 +601,7 @@ export function generateDistrictLayout(
     if (isNearSpawnCorridor(wx, wz, 1.2)) continue;
     if (overlapsExisting(wx, wz, 0.95)) continue;
 
-    const isSnowman = biome === 'village' && attempt % 13 === 0;
+    const isSnowman = biome !== 'fields' && attempt % 11 === 0;
     obstacles.push({
       id: `prop-${obstacles.length}`,
       kind: isSnowman ? 'snowman' : 'pine',
@@ -527,7 +609,7 @@ export function generateDistrictLayout(
       z: wz,
       radius: isSnowman ? 0.65 : 0.9,
       rotation: rng() * Math.PI * 2,
-      scale: isSnowman ? 1 : 0.85 + rng() * 0.34,
+      scale: isSnowman ? 1 : 0.85 + rng() * 0.36,
       variant: Math.floor(rng() * 3),
     });
   }
@@ -560,20 +642,22 @@ export function generateDistrictLayout(
       let depth = 0;
       if (isPlayable) {
         playableCount++;
-        if (distToSpawn < 1.5) {
+        if (distToSpawn < 1.65) {
           depth = 0;
         } else {
-          // Layered drift noise for organic deep snowbanks
           const driftWave =
-            Math.sin(gx * 0.35 + seed * 0.1) * Math.cos(gz * 0.31 - seed * 0.07) * 0.5 + 0.5;
+            Math.sin(gx * 0.28 + seed * 0.1) * Math.cos(gz * 0.26 - seed * 0.07) * 0.5 + 0.5;
           const n = rng();
           const base =
             biome === 'fields'
-              ? 1.8 + driftWave * 2.1
+              ? 1.7 + driftWave * 2.2
               : biome === 'city'
-                ? 1.3 + driftWave * 1.8
-                : 1.2 + driftWave * 1.6;
-          depth = Math.min(4.2, Math.max(1.0, Number((base + tierScale * 0.75 + (n - 0.5) * 0.7).toFixed(2))));
+                ? 1.25 + driftWave * 1.9
+                : 1.15 + driftWave * 1.65;
+          depth = Math.min(
+            4.2,
+            Math.max(1.0, Number((base + tierScale * 0.72 + (n - 0.5) * 0.7).toFixed(2))),
+          );
         }
       }
 
@@ -599,6 +683,8 @@ export function generateDistrictLayout(
     gridSize,
     tileSize,
     clearTargetRatio: biome === 'fields' ? 0.85 : 0.9,
+    plazaX,
+    plazaZ,
     spawnX,
     spawnZ,
     spawnAngle,
@@ -672,7 +758,7 @@ export function applyWeatherAccumulation(
 export interface PlowHitResult {
   clearedIndices: number[];
   damagedIndices: number[];
-  totalCoins: number;
+  totalCoinValue: number;
   totalScore: number;
 }
 
@@ -695,7 +781,7 @@ export function applyPlowClear(
 
   const clearedIndices: number[] = [];
   const damagedIndices: number[] = [];
-  let totalCoins = 0;
+  let totalCoinValue = 0;
   let totalScore = 0;
 
   const halfExtent = (layout.gridSize * layout.tileSize) / 2;
@@ -739,7 +825,7 @@ export function applyPlowClear(
             comboMultiplier,
             specs.coinBonusFactor,
           );
-          totalCoins += reward.coins;
+          totalCoinValue += reward.coinValue;
           totalScore += reward.score;
         } else {
           damagedIndices.push(idx);
@@ -751,7 +837,7 @@ export function applyPlowClear(
   return {
     clearedIndices,
     damagedIndices,
-    totalCoins,
+    totalCoinValue,
     totalScore,
   };
 }
@@ -765,11 +851,11 @@ export function applySaltSpread(
 ): PlowHitResult {
   const clearedIndices: number[] = [];
   const damagedIndices: number[] = [];
-  let totalCoins = 0;
+  let totalCoinValue = 0;
   let totalScore = 0;
 
   if (!truck.saltActive || truck.saltTank <= 0.01) {
-    return { clearedIndices, damagedIndices, totalCoins, totalScore };
+    return { clearedIndices, damagedIndices, totalCoinValue, totalScore };
   }
 
   truck.saltTank = Math.max(0, truck.saltTank - specs.saltDrainRate * dt);
@@ -779,7 +865,6 @@ export function applySaltSpread(
 
   const sinA = Math.sin(truck.angle);
   const cosA = Math.cos(truck.angle);
-  // Spreader sits at rear hopper
   const spreadX = truck.x - sinA * 1.4;
   const spreadZ = truck.z - cosA * 1.4;
 
@@ -803,7 +888,7 @@ export function applySaltSpread(
           if (cell.depth === 0) {
             clearedIndices.push(idx);
             const r = calculateSnowReward(cell.maxDepth, comboMultiplier, specs.coinBonusFactor);
-            totalCoins += r.coins;
+            totalCoinValue += r.coinValue;
             totalScore += r.score;
           } else {
             damagedIndices.push(idx);
@@ -813,7 +898,7 @@ export function applySaltSpread(
     }
   }
 
-  return { clearedIndices, damagedIndices, totalCoins, totalScore };
+  return { clearedIndices, damagedIndices, totalCoinValue, totalScore };
 }
 
 export function applyHotWaterJet(
@@ -825,11 +910,11 @@ export function applyHotWaterJet(
 ): PlowHitResult {
   const clearedIndices: number[] = [];
   const damagedIndices: number[] = [];
-  let totalCoins = 0;
+  let totalCoinValue = 0;
   let totalScore = 0;
 
   if (!truck.hotWaterActive || truck.hotWaterEnergy <= 0.02) {
-    return { clearedIndices, damagedIndices, totalCoins, totalScore };
+    return { clearedIndices, damagedIndices, totalCoinValue, totalScore };
   }
 
   truck.hotWaterEnergy = Math.max(0, truck.hotWaterEnergy - specs.hotWaterDrainRate * dt);
@@ -860,11 +945,11 @@ export function applyHotWaterJet(
 
       if (fwd >= 0 && fwd <= reach && side <= 1.2 + fwd * 0.35) {
         cell.depth = Math.max(0, cell.depth - meltAmt);
-        cell.saltTimer = Math.max(cell.saltTimer, 6); // Warm wet asphalt resists quick freeze
+        cell.saltTimer = Math.max(cell.saltTimer, 6);
         if (cell.depth === 0) {
           clearedIndices.push(idx);
           const r = calculateSnowReward(cell.maxDepth, comboMultiplier, specs.coinBonusFactor);
-          totalCoins += r.coins;
+          totalCoinValue += r.coinValue;
           totalScore += r.score;
         } else {
           damagedIndices.push(idx);
@@ -873,7 +958,7 @@ export function applyHotWaterJet(
     }
   }
 
-  return { clearedIndices, damagedIndices, totalCoins, totalScore };
+  return { clearedIndices, damagedIndices, totalCoinValue, totalScore };
 }
 
 export function sampleSnowDepthAt(layout: DistrictLayout, wx: number, wz: number): number {

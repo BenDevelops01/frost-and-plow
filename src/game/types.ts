@@ -4,6 +4,7 @@ export type DistrictBiome = 'village' | 'city' | 'fields';
 export type BiomeSelection = 'auto' | DistrictBiome;
 export type DistrictSize = 'standard' | 'large';
 export type SnowIntensity = 'normal' | 'heavy';
+export type CameraMode = 'chase' | 'iso';
 
 export interface CustomDistrictConfig {
   biome: BiomeSelection;
@@ -92,6 +93,8 @@ export interface DistrictLayout {
   gridSize: number;
   tileSize: number;
   clearTargetRatio: number;
+  plazaX: number;
+  plazaZ: number;
   spawnX: number;
   spawnZ: number;
   spawnAngle: number;
@@ -147,6 +150,7 @@ export interface HudSnapshot {
   districtSubtitle: string;
   weather: WeatherType;
   weatherLabel: string;
+  cameraMode: CameraMode;
   vehicleId: VehicleId;
   unlockedVehicles: VehicleId[];
   coins: number;

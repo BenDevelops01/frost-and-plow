@@ -16,6 +16,7 @@ import {
   getDerivedSpecs,
   getUpgradeCost,
   getWeatherAtTime,
+  grantAccumulatedCoins,
   stepCombo,
   stepTruckKinematics,
 } from './rules';
@@ -48,7 +49,8 @@ test('generateDistrictLayout creates unique layouts per district and across all 
       snowIntensity: 'normal',
     });
     assert.equal(layout.biome, biome);
-    assert.ok(layout.playableCount > 250, `Expected playable snow in ${biome}`);
+    assert.equal(layout.gridSize, 44);
+    assert.ok(layout.playableCount > 400, `Expected expanded playable snow in ${biome}`);
 
     for (const obs of layout.obstacles) {
       const dist = Math.hypot(layout.spawnX - obs.x, layout.spawnZ - obs.z);
@@ -56,9 +58,17 @@ test('generateDistrictLayout creates unique layouts per district and across all 
     }
   }
 
-  // Different district indices produce distinct snow/obstacle arrangements
-  const d1 = generateDistrictLayout(1, DEFAULT_CUSTOM_CONFIG);
-  const d4 = generateDistrictLayout(4, DEFAULT_CUSTOM_CONFIG);
+  const largeCity = generateDistrictLayout(1, {
+    biome: 'city',
+    size: 'large',
+    snowIntensity: 'normal',
+  }, 42);
+  assert.equal(largeCity.gridSize, 56);
+  assert.ok(largeCity.obstacles.length >= 26, 'Expected dense dynamic city skyline');
+
+  // Different district indices / layout nonces produce distinct snow/obstacle arrangements
+  const d1 = generateDistrictLayout(1, DEFAULT_CUSTOM_CONFIG, 101);
+  const d4 = generateDistrictLayout(4, DEFAULT_CUSTOM_CONFIG, 202);
   assert.notDeepEqual(
     d1.obstacles.map((o) => [o.x, o.z]),
     d4.obstacles.map((o) => [o.x, o.z]),
@@ -176,6 +186,12 @@ test('upgrade cost, combo multiplier, plow clearing, and district completion wor
   const counter = { value: countClearedCells(layout) };
   const hit = applyPlowClear(layout, truck, specs, 0.12, 3, counter);
   assert.ok(hit.clearedIndices.length > 0 || hit.damagedIndices.length > 0);
-  assert.equal(calculateSnowReward(1, 3, 1).coins, 6);
+  const reward = calculateSnowReward(1, 3, 1);
+  assert.ok(reward.coinValue > 0.4 && reward.coinValue < 1.0, `Expected fractional powder reward, got ${reward.coinValue}`);
+  const bucket = { fraction: 0 };
+  const firstGrant = grantAccumulatedCoins(bucket, reward.coinValue);
+  const secondGrant = grantAccumulatedCoins(bucket, reward.coinValue);
+  assert.equal(firstGrant, 0);
+  assert.equal(secondGrant, 1);
   assert.equal(checkDistrictClear(Math.ceil(layout.playableCount * layout.clearTargetRatio), layout), true);
 });

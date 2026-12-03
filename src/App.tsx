@@ -20,6 +20,7 @@ const INITIAL_HUD: HudSnapshot = {
   districtSubtitle: 'Alpine Village · Cozy lanes & central square',
   weather: 'calm',
   weatherLabel: 'Crisp Dawn',
+  cameraMode: 'chase',
   vehicleId: 'pickup',
   unlockedVehicles: ['pickup'],
   coins: 0,
@@ -89,6 +90,10 @@ export default function App() {
     [],
   );
   const handleToggleSalt = useCallback(() => worldRef.current?.toggleSaltSpreader(), []);
+  const handleToggleCameraMode = useCallback(() => worldRef.current?.toggleCameraMode(), []);
+  const handleDrawMinimap = useCallback((canvas: HTMLCanvasElement) => {
+    worldRef.current?.drawMinimap(canvas);
+  }, []);
   const handleBuyUpgrade = useCallback(
     (key: UpgradeKey) => worldRef.current?.buyUpgrade(key),
     [],
@@ -129,6 +134,8 @@ export default function App() {
           onToggleGarage={handleToggleGarage}
           onSetGarageTab={handleSetGarageTab}
           onToggleSalt={handleToggleSalt}
+          onToggleCameraMode={handleToggleCameraMode}
+          onDrawMinimap={handleDrawMinimap}
           onBuyUpgrade={handleBuyUpgrade}
           onSelectVehicle={handleSelectVehicle}
         />

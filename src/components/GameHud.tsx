@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   UPGRADE_DEFS,
   VEHICLE_DEFS,
@@ -30,6 +30,8 @@ interface GameHudProps {
   onToggleGarage: () => void;
   onSetGarageTab: (tab: GarageTab) => void;
   onToggleSalt: () => void;
+  onToggleCameraMode: () => void;
+  onDrawMinimap: (canvas: HTMLCanvasElement) => void;
   onBuyUpgrade: (key: UpgradeKey) => void;
   onSelectVehicle: (id: VehicleId) => void;
 }
@@ -42,9 +44,19 @@ export const GameHud: React.FC<GameHudProps> = ({
   onToggleGarage,
   onSetGarageTab,
   onToggleSalt,
+  onToggleCameraMode,
+  onDrawMinimap,
   onBuyUpgrade,
   onSelectVehicle,
 }) => {
+  const minimapRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    if (minimapRef.current) {
+      onDrawMinimap(minimapRef.current);
+    }
+  }, [hud.clearedCells, hud.districtIndex, hud.speedKmh, hud.saltActive, hud.cameraMode, onDrawMinimap]);
+
   const affordableCount = UPGRADE_DEFS.filter((def) =>
     canAffordUpgrade(hud.coins, hud.upgrades, def.key),
   ).length;
@@ -110,10 +122,38 @@ export const GameHud: React.FC<GameHudProps> = ({
               </div>
             </div>
           )}
+
+          {/* Compact Desktop Snow Radar */}
+          <div className="hidden sm:flex items-center gap-2 bg-[rgba(22,33,51,0.88)] border-2 border-[#cbd5e1]/25 rounded-xl p-1.5 shadow-lg w-fit">
+            <canvas
+              ref={minimapRef}
+              width={84}
+              height={84}
+              className="rounded-lg border border-[#334155] block"
+              aria-label="Snow radar"
+            />
+          </div>
         </div>
 
-        {/* Top-Right: Square Utility Buttons */}
+        {/* Top-Right: Square Utility Buttons + Camera View Toggle */}
         <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleCameraMode();
+            }}
+            aria-label="Switch Camera Mode"
+            title="Switch Camera [C]"
+            className="h-9 sm:h-10 px-2 sm:px-2.5 rounded-xl bg-[rgba(22,33,51,0.88)] hover:bg-[rgba(36,52,78,0.95)] text-[#e2e8f0] border-2 border-[#cbd5e1]/30 flex items-center gap-1.5 shadow-md cursor-pointer text-[11px] font-bold"
+          >
+            <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+              <circle cx="12" cy="13" r="3" />
+            </svg>
+            <span className="hidden sm:inline">{hud.cameraMode === 'chase' ? 'Chase [C]' : 'Iso [C]'}</span>
+          </button>
           <button
             type="button"
             tabIndex={-1}

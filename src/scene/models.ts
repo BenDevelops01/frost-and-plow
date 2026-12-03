@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { VehicleId } from '../game/types';
 import type { ProceduralTexturePack } from './textures';
 
@@ -6,6 +7,7 @@ export interface SnowplowRig {
   group: THREE.Group;
   bodyPivot: THREE.Group;
   bladeGroup: THREE.Group;
+  bladeSnowPile: THREE.Mesh;
   saltSpinner: THREE.Group;
   heatCoilMat: THREE.MeshStandardMaterial;
   beaconMat: THREE.MeshStandardMaterial;
@@ -14,8 +16,41 @@ export interface SnowplowRig {
   frontSteerRight: THREE.Group;
   spinWheels: THREE.Group[];
   setBladeScale: (scale: number) => void;
+  setBladeLoad: (load: number) => void;
   setHeatLevel: (level: number) => void;
   setHotWaterActive: (active: boolean) => void;
+}
+
+function makeHeadlightBeam(width: number, length: number): THREE.Mesh {
+  const beamGeo = new THREE.ConeGeometry(width * 0.72, length * 0.85, 16, 1, true);
+  beamGeo.translate(0, -length * 0.425, 0);
+  beamGeo.rotateX(-Math.PI / 2 - 0.06);
+  beamGeo.scale(1.15, 0.22, 1.0);
+  const beamMat = new THREE.MeshBasicMaterial({
+    color: 0xfcd34d,
+    transparent: true,
+    opacity: 0.065,
+    depthWrite: false,
+    blending: THREE.NormalBlending,
+    side: THREE.FrontSide,
+  });
+  const mesh = new THREE.Mesh(beamGeo, beamMat);
+  mesh.position.set(0, 0.56, 1.38);
+  return mesh;
+}
+
+function makeTaillights(bodyPivot: THREE.Group, spanX: number, y: number, z: number): void {
+  const tailMat = new THREE.MeshStandardMaterial({
+    color: 0xff3b30,
+    emissive: 0xef4444,
+    emissiveIntensity: 1.8,
+    roughness: 0.25,
+  });
+  [-spanX, spanX].forEach((tx) => {
+    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.12, 0.08), tailMat);
+    tl.position.set(tx, y, z);
+    bodyPivot.add(tl);
+  });
 }
 
 function makeCurvedBlade(
@@ -24,13 +59,20 @@ function makeCurvedBlade(
   chassisMat: THREE.Material,
   heatCoilMat: THREE.MeshStandardMaterial,
   steamNozzleMat: THREE.MeshStandardMaterial,
-): THREE.Group {
+  textures: ProceduralTexturePack,
+): { bladeGroup: THREE.Group; bladeSnowPile: THREE.Mesh } {
   const bladeGroup = new THREE.Group();
 
   const bladeMat = new THREE.MeshStandardMaterial({
     color: colorHex,
-    roughness: 0.3,
-    metalness: 0.38,
+    roughness: 0.28,
+    metalness: 0.42,
+  });
+  const hazardMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: textures.hazardStripeMap,
+    roughness: 0.45,
+    metalness: 0.2,
   });
   const edgeMat = new THREE.MeshStandardMaterial({
     color: 0x333c4a,
@@ -38,12 +80,12 @@ function makeCurvedBlade(
     metalness: 0.65,
   });
 
-  const armLeft = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.64), chassisMat);
-  armLeft.position.set(-0.44, 0.02, -0.2);
+  const armLeft = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.68), chassisMat);
+  armLeft.position.set(-0.46, 0.02, -0.22);
   bladeGroup.add(armLeft);
 
-  const armRight = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.64), chassisMat);
-  armRight.position.set(0.44, 0.02, -0.2);
+  const armRight = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.68), chassisMat);
+  armRight.position.set(0.46, 0.02, -0.22);
   bladeGroup.add(armRight);
 
   const bladeShape = new THREE.Shape();
@@ -68,9 +110,30 @@ function makeCurvedBlade(
   bladeMesh.castShadow = true;
   bladeGroup.add(bladeMesh);
 
+  // Hazard chevron top trim strip
+  const chevronTrim = new THREE.Mesh(new THREE.BoxGeometry(width + 0.04, 0.11, 0.09), hazardMat);
+  chevronTrim.position.set(0, 0.41, 0.2);
+  bladeGroup.add(chevronTrim);
+
   const scraperEdge = new THREE.Mesh(new THREE.BoxGeometry(width + 0.08, 0.09, 0.14), edgeMat);
   scraperEdge.position.set(0, -0.21, 0.26);
   bladeGroup.add(scraperEdge);
+
+  // Dynamic snow load tucked inside the blade curve
+  const snowLoadMat = new THREE.MeshStandardMaterial({
+    color: 0xf6fbff,
+    bumpMap: textures.snowBumpMap,
+    bumpScale: 0.03,
+    roughness: 0.8,
+  });
+  const bladeSnowPile = new THREE.Mesh(
+    new THREE.SphereGeometry(0.36, 10, 8),
+    snowLoadMat,
+  );
+  bladeSnowPile.scale.set(width * 1.15, 0.55, 0.68);
+  bladeSnowPile.position.set(0, -0.02, 0.38);
+  bladeSnowPile.visible = false;
+  bladeGroup.add(bladeSnowPile);
 
   // Hot-water / thermal bar & twin brass spray nozzles
   const heatBar = new THREE.Mesh(
@@ -91,7 +154,7 @@ function makeCurvedBlade(
     bladeGroup.add(nozzle);
   });
 
-  return bladeGroup;
+  return { bladeGroup, bladeSnowPile };
 }
 
 function makeRearSaltSpreader(chassisMat: THREE.Material): THREE.Group {
@@ -303,7 +366,19 @@ function createPickupSnowplow(textures: ProceduralTexturePack): SnowplowRig {
   makeWheel(-0.78, -1.04);
   makeWheel(0.78, -1.04);
 
-  const bladeGroup = makeCurvedBlade(2.38, 0xf4b41a, chassisMat, heatCoilMat, steamNozzleMat);
+  makeTaillights(bodyPivot, 0.56, 0.72, -1.68);
+  const beam = makeHeadlightBeam(1.8, 5.2);
+  beam.position.set(0, 0.55, 1.38);
+  bodyPivot.add(beam);
+
+  const { bladeGroup, bladeSnowPile } = makeCurvedBlade(
+    2.38,
+    0xf4b41a,
+    chassisMat,
+    heatCoilMat,
+    steamNozzleMat,
+    textures,
+  );
   bladeGroup.position.set(0, 0.34, 1.54);
   bodyPivot.add(bladeGroup);
 
@@ -311,6 +386,7 @@ function createPickupSnowplow(textures: ProceduralTexturePack): SnowplowRig {
     group,
     bodyPivot,
     bladeGroup,
+    bladeSnowPile,
     saltSpinner: spreader.children[1] as THREE.Group,
     heatCoilMat,
     beaconMat,
@@ -319,6 +395,10 @@ function createPickupSnowplow(textures: ProceduralTexturePack): SnowplowRig {
     frontSteerRight,
     spinWheels,
     setBladeScale: (scale) => bladeGroup.scale.set(scale, 1, 1),
+    setBladeLoad: (load) => {
+      bladeSnowPile.visible = load > 0.06;
+      bladeSnowPile.scale.set(2.5, Math.max(0.12, load * 0.85), Math.max(0.2, load * 0.75));
+    },
     setHeatLevel: (lvl) => {
       heatCoilMat.emissiveIntensity = lvl * 0.55;
     },
@@ -482,7 +562,19 @@ function createBigRigSnowplow(textures: ProceduralTexturePack): SnowplowRig {
   makeWheel(-0.94, -1.72);
   makeWheel(0.94, -1.72);
 
-  const bladeGroup = makeCurvedBlade(2.85, 0xd94436, chassisMat, heatCoilMat, steamNozzleMat);
+  makeTaillights(bodyPivot, 0.68, 0.84, -2.14);
+  const beam = makeHeadlightBeam(2.2, 6.2);
+  beam.position.set(0, 0.72, 1.78);
+  bodyPivot.add(beam);
+
+  const { bladeGroup, bladeSnowPile } = makeCurvedBlade(
+    2.85,
+    0xd94436,
+    chassisMat,
+    heatCoilMat,
+    steamNozzleMat,
+    textures,
+  );
   bladeGroup.position.set(0, 0.38, 1.98);
   bladeGroup.scale.set(1, 1.15, 1.1);
   bodyPivot.add(bladeGroup);
@@ -491,6 +583,7 @@ function createBigRigSnowplow(textures: ProceduralTexturePack): SnowplowRig {
     group,
     bodyPivot,
     bladeGroup,
+    bladeSnowPile,
     saltSpinner: spreader.children[1] as THREE.Group,
     heatCoilMat,
     beaconMat,
@@ -499,6 +592,10 @@ function createBigRigSnowplow(textures: ProceduralTexturePack): SnowplowRig {
     frontSteerRight,
     spinWheels,
     setBladeScale: (scale) => bladeGroup.scale.set(scale, 1.15, 1.1),
+    setBladeLoad: (load) => {
+      bladeSnowPile.visible = load > 0.06;
+      bladeSnowPile.scale.set(2.9, Math.max(0.14, load * 0.95), Math.max(0.24, load * 0.85));
+    },
     setHeatLevel: (lvl) => {
       heatCoilMat.emissiveIntensity = lvl * 0.55;
     },
@@ -661,7 +758,19 @@ function createTrackedSkiSnowplow(textures: ProceduralTexturePack): SnowplowRig 
   const frontSteerLeft = makeSki(-0.88, 1.15);
   const frontSteerRight = makeSki(0.88, 1.15);
 
-  const bladeGroup = makeCurvedBlade(2.65, 0x38bdf8, chassisMat, heatCoilMat, steamNozzleMat);
+  makeTaillights(bodyPivot, 0.54, 0.86, -1.62);
+  const beam = makeHeadlightBeam(2.0, 5.8);
+  beam.position.set(0, 1.2, 1.15);
+  bodyPivot.add(beam);
+
+  const { bladeGroup, bladeSnowPile } = makeCurvedBlade(
+    2.65,
+    0x38bdf8,
+    chassisMat,
+    heatCoilMat,
+    steamNozzleMat,
+    textures,
+  );
   bladeGroup.position.set(0, 0.34, 1.82);
   bodyPivot.add(bladeGroup);
 
@@ -669,6 +778,7 @@ function createTrackedSkiSnowplow(textures: ProceduralTexturePack): SnowplowRig 
     group,
     bodyPivot,
     bladeGroup,
+    bladeSnowPile,
     saltSpinner: spreader.children[1] as THREE.Group,
     heatCoilMat,
     beaconMat,
@@ -677,6 +787,10 @@ function createTrackedSkiSnowplow(textures: ProceduralTexturePack): SnowplowRig 
     frontSteerRight,
     spinWheels,
     setBladeScale: (scale) => bladeGroup.scale.set(scale, 1, 1),
+    setBladeLoad: (load) => {
+      bladeSnowPile.visible = load > 0.06;
+      bladeSnowPile.scale.set(2.7, Math.max(0.14, load * 0.9), Math.max(0.22, load * 0.8));
+    },
     setHeatLevel: (lvl) => {
       heatCoilMat.emissiveIntensity = lvl * 0.55;
     },
@@ -795,29 +909,37 @@ export function createCityBuilding(
   textures: ProceduralTexturePack,
 ): THREE.Group {
   const bldg = new THREE.Group();
+  const style = variant % 5;
 
   const sh = new THREE.Mesh(
-    new THREE.PlaneGeometry(4.6, 4.6),
+    new THREE.PlaneGeometry(5.0, 5.0),
     new THREE.MeshBasicMaterial({
       map: textures.contactShadowMap,
       transparent: true,
       depthWrite: false,
-      opacity: 0.45,
+      opacity: 0.48,
     }),
   );
   sh.rotation.x = -Math.PI / 2;
   sh.position.y = 0.02;
   bldg.add(sh);
 
-  const facadePalette = [0x8c4a42, 0x56687a, 0x7c6a58];
-  const heights = [4.4, 5.8, 3.8];
-  const h = heights[variant % heights.length];
+  const facadePalette = [0x924b42, 0x4b5e73, 0x7d6b57, 0x3e5669, 0x997f64];
+  const heights = [5.2, 8.6, 6.8, 10.2, 4.5];
+  const h = heights[style];
 
   const masonryMat = new THREE.MeshStandardMaterial({
-    color: facadePalette[variant % facadePalette.length],
-    roughness: 0.82,
+    color: facadePalette[style],
+    map: style === 0 || style === 4 ? textures.masonryMap : null,
+    roughness: style === 3 ? 0.48 : 0.82,
+    metalness: style === 3 ? 0.25 : 0.04,
   });
-  const trimMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.7 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0x293548, roughness: 0.65 });
+  const roofAccentMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.5, metalness: 0.45 });
+  const awningMat = new THREE.MeshStandardMaterial({
+    color: style % 2 === 0 ? 0xc83e37 : 0x2e6f5e,
+    roughness: 0.72,
+  });
   const snowMat = new THREE.MeshStandardMaterial({
     color: 0xf7fbff,
     bumpMap: textures.snowBumpMap,
@@ -825,61 +947,132 @@ export function createCityBuilding(
     roughness: 0.78,
   });
   const winMat = new THREE.MeshStandardMaterial({
-    color: 0xffe49e,
+    color: 0xffe6a3,
     emissive: 0xffb347,
-    emissiveIntensity: 1.2,
-    roughness: 0.25,
+    emissiveIntensity: 1.25,
+    roughness: 0.22,
+  });
+  const coolGlassMat = new THREE.MeshStandardMaterial({
+    color: 0xbbe6ff,
+    emissive: 0x60a5fa,
+    emissiveIntensity: 0.55,
+    roughness: 0.15,
+    metalness: 0.35,
   });
 
-  // Ground-floor dark shopfront base
-  const lobby = new THREE.Mesh(new THREE.BoxGeometry(3.3, 1.2, 3.3), trimMat);
-  lobby.position.y = 0.6;
+  // Ground-floor storefront podium
+  const lobby = new THREE.Mesh(new THREE.BoxGeometry(3.45, 1.35, 3.45), trimMat);
+  lobby.position.y = 0.675;
   lobby.castShadow = true;
   bldg.add(lobby);
 
-  // Upper brick/stone tower
-  const body = new THREE.Mesh(new THREE.BoxGeometry(3.15, h, 3.15), masonryMat);
-  body.position.y = 1.2 + h / 2;
+  // Warm storefront glow + festive shop awning
+  const shopGlow = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.78, 3.5), winMat);
+  shopGlow.position.y = 0.62;
+  bldg.add(shopGlow);
+
+  const awning = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.14, 3.85), awningMat);
+  awning.position.y = 1.22;
+  bldg.add(awning);
+
+  const awningSnow = new THREE.Mesh(new THREE.BoxGeometry(2.54, 0.08, 3.78), snowMat);
+  awningSnow.position.y = 1.31;
+  bldg.add(awningSnow);
+
+  // Main tower shaft
+  const towerW = style === 1 || style === 3 ? 3.1 : 3.25;
+  const body = new THREE.Mesh(new THREE.BoxGeometry(towerW, h, towerW), masonryMat);
+  body.position.y = 1.35 + h / 2;
   body.castShadow = true;
   body.receiveShadow = true;
   bldg.add(body);
 
-  // Parapet cornice + snowy roof blanket
-  const parapet = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.28, 3.4), trimMat);
-  parapet.position.y = 1.2 + h + 0.14;
-  bldg.add(parapet);
+  // Setback upper tier on skyscrapers (style 1 & 3)
+  let topY = 1.35 + h;
+  if (style === 1 || style === 3) {
+    const crownH = style === 3 ? 2.4 : 1.75;
+    const crown = new THREE.Mesh(new THREE.BoxGeometry(2.25, crownH, 2.25), masonryMat);
+    crown.position.y = topY + crownH / 2;
+    crown.castShadow = true;
+    bldg.add(crown);
 
-  const roofSnow = new THREE.Mesh(new THREE.BoxGeometry(3.18, 0.24, 3.18), snowMat);
-  roofSnow.position.y = 1.2 + h + 0.34;
-  bldg.add(roofSnow);
+    const crownSnow = new THREE.Mesh(new THREE.BoxGeometry(2.34, 0.22, 2.34), snowMat);
+    crownSnow.position.y = topY + crownH + 0.1;
+    bldg.add(crownSnow);
 
-  // Glowing urban window grid on all 4 facades
-  const floors = variant % 3 === 1 ? 3 : 2;
+    const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.12, 1.8, 8), roofAccentMat);
+    antenna.position.y = topY + crownH + 1.0;
+    bldg.add(antenna);
+
+    const beacon = new THREE.Mesh(
+      new THREE.SphereGeometry(0.14, 8, 6),
+      new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xf59e0b, emissiveIntensity: 1.8 }),
+    );
+    beacon.position.y = topY + crownH + 1.92;
+    bldg.add(beacon);
+
+    topY += 0.15;
+  } else {
+    // Classic cornice + snowy rooftop + HVAC / water tower
+    const parapet = new THREE.Mesh(new THREE.BoxGeometry(3.48, 0.28, 3.48), trimMat);
+    parapet.position.y = topY + 0.14;
+    bldg.add(parapet);
+
+    const roofSnow = new THREE.Mesh(new THREE.BoxGeometry(3.24, 0.24, 3.24), snowMat);
+    roofSnow.position.y = topY + 0.34;
+    bldg.add(roofSnow);
+
+    if (style === 0) {
+      const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.9, 10), roofAccentMat);
+      tank.position.set(0.7, topY + 0.9, -0.7);
+      bldg.add(tank);
+    } else {
+      const hvac = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.5, 0.85), roofAccentMat);
+      hvac.position.set(-0.6, topY + 0.65, 0.5);
+      bldg.add(hvac);
+    }
+  }
+
+  // Glowing urban window grid on all 4 facades (merged per material for high FPS)
+  const floors = Math.max(2, Math.floor((h - 0.6) / 1.35));
+  const useCoolGlass = style === 2 || style === 3;
+  const winOffset = towerW * 0.5 + 0.02;
+  const warmGeos: THREE.BufferGeometry[] = [];
+  const coolGeos: THREE.BufferGeometry[] = [];
+
   for (let f = 0; f < floors; f++) {
-    const wy = 2.0 + f * 1.25;
-    [-0.72, 0.72].forEach((wx) => {
-      const wFront = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.66, 0.08), winMat);
-      wFront.position.set(wx, wy, 1.59);
-      bldg.add(wFront);
+    const wy = 2.15 + f * 1.32;
+    [-0.75, 0.75].forEach((wx, wi) => {
+      const target = !useCoolGlass || (f + wi) % 3 === 0 ? warmGeos : coolGeos;
 
-      const wBack = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.66, 0.08), winMat);
-      wBack.position.set(wx, wy, -1.59);
-      bldg.add(wBack);
+      const gf = new THREE.BoxGeometry(0.62, 0.72, 0.08);
+      gf.translate(wx, wy, winOffset);
+      target.push(gf);
 
-      const wRight = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.66, 0.62), winMat);
-      wRight.position.set(1.59, wy, wx);
-      bldg.add(wRight);
+      const gb = new THREE.BoxGeometry(0.62, 0.72, 0.08);
+      gb.translate(wx, wy, -winOffset);
+      target.push(gb);
 
-      const wLeft = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.66, 0.62), winMat);
-      wLeft.position.set(-1.59, wy, wx);
-      bldg.add(wLeft);
+      const gr = new THREE.BoxGeometry(0.08, 0.72, 0.62);
+      gr.translate(winOffset, wy, wx);
+      target.push(gr);
+
+      const gl = new THREE.BoxGeometry(0.08, 0.72, 0.62);
+      gl.translate(-winOffset, wy, wx);
+      target.push(gl);
     });
   }
 
-  // Warm storefront awning & glow
-  const shopGlow = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.72, 3.36), winMat);
-  shopGlow.position.y = 0.56;
-  bldg.add(shopGlow);
+  if (warmGeos.length > 0) {
+    const mergedWarm = mergeGeometries(warmGeos, false);
+    if (mergedWarm) bldg.add(new THREE.Mesh(mergedWarm, winMat));
+    warmGeos.forEach((g) => g.dispose());
+  }
+  if (coolGeos.length > 0) {
+    const mergedCool = mergeGeometries(coolGeos, false);
+    if (mergedCool) bldg.add(new THREE.Mesh(mergedCool, coolGlassMat));
+    coolGeos.forEach((g) => g.dispose());
+  }
 
   return bldg;
 }
@@ -941,6 +1134,24 @@ export function createFarmBarn(textures: ProceduralTexturePack): THREE.Group {
   const siloDome = new THREE.Mesh(new THREE.SphereGeometry(0.72, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.5), snowMat);
   siloDome.position.set(2.35, 3.6, -0.6);
   barn.add(siloDome);
+
+  // Spinning farm windmill beside the barn for dynamic life
+  const millTower = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.24, 4.4, 6), siloMat);
+  millTower.position.set(-2.35, 2.2, 0.7);
+  barn.add(millTower);
+
+  const rotor = new THREE.Group();
+  rotor.position.set(-2.35, 4.25, 0.9);
+  for (let b = 0; b < 4; b++) {
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.05, 0.04), trimMat);
+    blade.position.y = 0.52;
+    const arm = new THREE.Group();
+    arm.rotation.z = (b * Math.PI) / 2;
+    arm.add(blade);
+    rotor.add(arm);
+  }
+  barn.add(rotor);
+  barn.userData.windmillRotor = rotor;
 
   const loftWin = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.6, 0.1), warmMat);
   loftWin.position.set(0, 1.75, 1.62);
